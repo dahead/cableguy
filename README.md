@@ -65,7 +65,7 @@ set.
 From Waybar, run it in a terminal that stays open, for example:
 
 ```json
-"on-click": "foot -H cableguy --details"
+"on-click": "kitty --hold cableguy --details"
 ```
 
 ## How it works
