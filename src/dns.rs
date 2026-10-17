@@ -1,10 +1,9 @@
 //! The DNS check: one real A query per nameserver from `/etc/resolv.conf`,
 //! over UDP, with a hand-built packet so every server gets its own verdict.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::io;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::time::{Duration, Instant};
-
-use tokio::net::UdpSocket;
 
 use crate::model::{DnsOutcome, DnsReport, DnsServerResult};
 
@@ -26,21 +25,31 @@ pub fn parse_resolv_conf(text: &str) -> Vec<IpAddr> {
         .collect()
 }
 
-/// Queries all servers concurrently; the report keeps the servers' order.
-pub async fn check(name: &str, servers: &[IpAddr]) -> DnsReport {
-    let queries = servers.iter().map(|&server| async move {
-        DnsServerResult {
-            server,
-            outcome: query(name, (server, 53).into()).await,
-        }
+/// Queries all servers in parallel; the report keeps the servers' order.
+pub fn check(name: &str, servers: &[IpAddr]) -> DnsReport {
+    let results = std::thread::scope(|scope| {
+        let handles: Vec<_> = servers
+            .iter()
+            .map(|&server| scope.spawn(move || query(name, (server, 53).into())))
+            .collect();
+        handles
+            .into_iter()
+            .zip(servers)
+            .map(|(h, &server)| DnsServerResult {
+                server,
+                outcome: h
+                    .join()
+                    .unwrap_or_else(|_| DnsOutcome::Error("query thread panicked".into())),
+            })
+            .collect()
     });
     DnsReport {
         name: name.to_owned(),
-        servers: futures::future::join_all(queries).await,
+        servers: results,
     }
 }
 
-async fn query(name: &str, server: SocketAddr) -> DnsOutcome {
+fn query(name: &str, server: SocketAddr) -> DnsOutcome {
     let id = query_id();
     let Some(packet) = build_query(id, name) else {
         return DnsOutcome::Error(format!("{name:?} is not a valid DNS name"));
@@ -50,23 +59,42 @@ async fn query(name: &str, server: SocketAddr) -> DnsOutcome {
         IpAddr::V6(_) => (Ipv6Addr::UNSPECIFIED, 0).into(),
     };
     let start = Instant::now();
-    let exchange = async {
-        let socket = UdpSocket::bind(local).await?;
-        socket.connect(server).await?;
-        socket.send(&packet).await?;
+    let exchange = || -> io::Result<Option<Reply>> {
+        let socket = UdpSocket::bind(local)?;
+        socket.connect(server)?;
+        socket.send(&packet)?;
         let mut buf = [0u8; 1500];
         loop {
-            let n = socket.recv(&mut buf).await?;
-            // Stray datagrams with another id are ignored, as a resolver would.
-            if let Some(reply) = parse_reply(id, &buf[..n]) {
-                return Ok::<_, std::io::Error>(reply);
+            let Some(left) = TIMEOUT
+                .checked_sub(start.elapsed())
+                .filter(|d| !d.is_zero())
+            else {
+                return Ok(None);
+            };
+            socket.set_read_timeout(Some(left))?;
+            match socket.recv(&mut buf) {
+                // Stray datagrams with another id are ignored, as a resolver would.
+                Ok(n) => {
+                    if let Some(reply) = parse_reply(id, &buf[..n]) {
+                        return Ok(Some(reply));
+                    }
+                }
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(e) => return Err(e),
             }
         }
     };
-    match tokio::time::timeout(TIMEOUT, exchange).await {
-        Err(_) => DnsOutcome::Timeout,
-        Ok(Err(e)) => DnsOutcome::Error(e.to_string()),
-        Ok(Ok(reply)) => match reply.rcode {
+    match exchange() {
+        Ok(None) => DnsOutcome::Timeout,
+        Err(e) => DnsOutcome::Error(e.to_string()),
+        Ok(Some(reply)) => match reply.rcode {
             0 | 3 => DnsOutcome::Answered {
                 rtt: start.elapsed(),
                 answers: reply.answers,
@@ -192,24 +220,24 @@ mod tests {
 
     /// Validates the whole exchange against a local fake server, so a broken
     /// query path cannot masquerade as "DNS not answering".
-    #[tokio::test]
-    async fn round_trip_against_local_server() {
-        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+    #[test]
+    fn round_trip_against_local_server() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
         let addr = server.local_addr().unwrap();
-        let task = tokio::spawn(async move {
+        let task = std::thread::spawn(move || {
             let mut buf = [0u8; 512];
-            let (n, peer) = server.recv_from(&mut buf).await.unwrap();
+            let (n, peer) = server.recv_from(&mut buf).unwrap();
             // A stray datagram with the wrong id first, then the real reply.
             let mut stray = buf[..n].to_vec();
             stray[0] ^= 0xff;
             stray[2] |= 0x80;
-            server.send_to(&stray, peer).await.unwrap();
+            server.send_to(&stray, peer).unwrap();
             let mut reply = buf[..n].to_vec();
             reply[2] |= 0x80;
             reply[7] = 1;
-            server.send_to(&reply, peer).await.unwrap();
+            server.send_to(&reply, peer).unwrap();
         });
-        let outcome = query("example.com", addr).await;
+        let outcome = query("example.com", addr);
         assert!(
             matches!(
                 outcome,
@@ -221,13 +249,13 @@ mod tests {
             ),
             "{outcome:?}"
         );
-        task.await.unwrap();
+        task.join().unwrap();
     }
 
-    #[tokio::test]
-    async fn silent_server_times_out() {
-        let server = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-        let outcome = query("example.com", server.local_addr().unwrap()).await;
+    #[test]
+    fn silent_server_times_out() {
+        let server = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let outcome = query("example.com", server.local_addr().unwrap());
         assert_eq!(outcome, DnsOutcome::Timeout);
     }
 }

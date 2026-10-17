@@ -3,12 +3,9 @@
 //! never D-Bus-activates a manager that is not running.
 
 use std::collections::HashMap;
+use std::io;
 
-use anyhow::Result;
-use zbus::Connection;
-use zbus::fdo::ObjectManagerProxy;
-use zbus::zvariant::{OwnedObjectPath, OwnedValue};
-
+use crate::dbus::{Bus, Value};
 use crate::model::{Manager, ManagerClaim};
 
 const NETWORKD: &str = "org.freedesktop.network1";
@@ -17,97 +14,63 @@ const NM: &str = "org.freedesktop.NetworkManager";
 
 /// Claims per interface index. `names` maps index to interface name, which
 /// iwd and NetworkManager identify adapters by.
-pub async fn scan(
-    bus: &Connection,
-    names: &[(u32, String)],
-) -> Result<HashMap<u32, Vec<ManagerClaim>>> {
-    let mut claims: HashMap<u32, Vec<ManagerClaim>> = HashMap::new();
-    let mut add = |index: u32, manager, state: String| {
-        claims
-            .entry(index)
-            .or_default()
-            .push(ManagerClaim { manager, state });
-    };
+pub fn scan(bus: &mut Bus, names: &[(u32, String)]) -> io::Result<HashMap<u32, Vec<ManagerClaim>>> {
     let index_of = |name: &str| names.iter().find(|(_, n)| n == name).map(|(i, _)| *i);
+    let mut claims: HashMap<u32, Vec<ManagerClaim>> = HashMap::new();
+    let mut add = |index: Option<u32>, manager, state: String| {
+        if let Some(index) = index {
+            claims
+                .entry(index)
+                .or_default()
+                .push(ManagerClaim { manager, state });
+        }
+    };
 
-    if has_owner(bus, IWD).await? {
-        for (name, state) in iwd(bus).await? {
-            if let Some(i) = index_of(&name) {
-                add(i, Manager::Iwd, state);
-            }
+    if bus.name_has_owner(IWD)? {
+        for (name, state) in iwd(bus)? {
+            add(index_of(&name), Manager::Iwd, state);
         }
     }
-    if has_owner(bus, NETWORKD).await? {
-        for (index, state) in networkd(bus).await? {
-            add(index, Manager::Networkd, state);
+    if bus.name_has_owner(NETWORKD)? {
+        for (index, state) in networkd(bus)? {
+            add(Some(index), Manager::Networkd, state);
         }
     }
-    if has_owner(bus, NM).await? {
-        for (name, state) in network_manager(bus).await? {
-            if let Some(i) = index_of(&name) {
-                add(i, Manager::NetworkManager, state);
-            }
+    if bus.name_has_owner(NM)? {
+        for (name, state) in network_manager(bus)? {
+            add(index_of(&name), Manager::NetworkManager, state);
         }
     }
     Ok(claims)
 }
 
-async fn has_owner(bus: &Connection, name: &str) -> Result<bool> {
-    let reply = bus
-        .call_method(
-            Some("org.freedesktop.DBus"),
-            "/org/freedesktop/DBus",
-            Some("org.freedesktop.DBus"),
-            "NameHasOwner",
-            &(name,),
-        )
-        .await?;
-    Ok(reply.body().deserialize()?)
-}
-
-async fn property<T>(bus: &Connection, dest: &str, path: &str, iface: &str, name: &str) -> Result<T>
-where
-    T: TryFrom<OwnedValue>,
-    T::Error: Into<zbus::Error>,
-{
-    let reply = bus
-        .call_method(
-            Some(dest),
-            path,
-            Some("org.freedesktop.DBus.Properties"),
-            "Get",
-            &(iface, name),
-        )
-        .await?;
-    let value: OwnedValue = reply.body().deserialize()?;
-    T::try_from(value).map_err(|e| e.into().into())
-}
-
 /// Links networkd manages, with their administrative state. `unmanaged`
 /// links are left out: networkd lists every link but has not claimed those.
-async fn networkd(bus: &Connection) -> Result<Vec<(u32, String)>> {
-    let reply = bus
-        .call_method(
-            Some(NETWORKD),
-            "/org/freedesktop/network1",
-            Some("org.freedesktop.network1.Manager"),
-            "ListLinks",
-            &(),
-        )
-        .await?;
-    let links: Vec<(i32, String, OwnedObjectPath)> = reply.body().deserialize()?;
+fn networkd(bus: &mut Bus) -> io::Result<Vec<(u32, String)>> {
+    let reply = bus.call(
+        NETWORKD,
+        "/org/freedesktop/network1",
+        "org.freedesktop.network1.Manager",
+        "ListLinks",
+        &[],
+    )?;
     let mut out = Vec::new();
-    for (index, _name, path) in links {
-        let state: String = property(
-            bus,
+    for link in reply.first().map(Value::items).unwrap_or_default() {
+        let (Some(index), Some(path)) = (
+            link.items().first().and_then(Value::u32),
+            link.items().get(2).and_then(Value::str),
+        ) else {
+            continue;
+        };
+        let state = bus.property(
             NETWORKD,
-            path.as_str(),
+            path,
             "org.freedesktop.network1.Link",
             "AdministrativeState",
-        )
-        .await?;
+        )?;
+        let state = state.str().unwrap_or("unknown");
         if state != "unmanaged" {
-            out.push((index as u32, state));
+            out.push((index, state.to_owned()));
         }
     }
     Ok(out)
@@ -115,69 +78,68 @@ async fn networkd(bus: &Connection) -> Result<Vec<(u32, String)>> {
 
 /// Wi-Fi devices iwd knows, by interface name, with the station state
 /// (`connected`, `disconnected`, ...) or why there is none.
-async fn iwd(bus: &Connection) -> Result<Vec<(String, String)>> {
-    let objects = ObjectManagerProxy::builder(bus)
-        .destination(IWD)?
-        .path("/")?
-        .build()
-        .await?
-        .get_managed_objects()
-        .await?;
+fn iwd(bus: &mut Bus) -> io::Result<Vec<(String, String)>> {
+    let reply = bus.call(
+        IWD,
+        "/",
+        "org.freedesktop.DBus.ObjectManager",
+        "GetManagedObjects",
+        &[],
+    )?;
     let mut out = Vec::new();
-    for ifaces in objects.values() {
+    // a{oa{sa{sv}}}: object path -> interface -> properties
+    for object in reply.first().map(Value::items).unwrap_or_default() {
+        let Some(ifaces) = object.items().get(1) else {
+            continue;
+        };
         let Some(device) = ifaces.get("net.connman.iwd.Device") else {
             continue;
         };
-        let Some(name) = device
-            .get("Name")
-            .and_then(|v| String::try_from(v.clone()).ok())
-        else {
+        let Some(name) = device.get("Name").and_then(Value::str) else {
             continue;
         };
-        let powered = device
-            .get("Powered")
-            .and_then(|v| bool::try_from(v.clone()).ok())
-            .unwrap_or(true);
+        let powered = device.get("Powered").and_then(Value::bool).unwrap_or(true);
         let station = ifaces
             .get("net.connman.iwd.Station")
             .and_then(|s| s.get("State"))
-            .and_then(|v| String::try_from(v.clone()).ok());
+            .and_then(Value::str);
         let state = match (powered, station) {
             (false, _) => "powered off".to_owned(),
-            (true, Some(state)) => state,
+            (true, Some(state)) => state.to_owned(),
             (true, None) => device
                 .get("Mode")
-                .and_then(|v| String::try_from(v.clone()).ok())
+                .and_then(Value::str)
                 .map_or_else(|| "no station".to_owned(), |m| format!("{m} mode")),
         };
-        out.push((name, state));
+        out.push((name.to_owned(), state));
     }
     Ok(out)
 }
 
 /// Devices NetworkManager manages, by interface name.
-async fn network_manager(bus: &Connection) -> Result<Vec<(String, String)>> {
-    let reply = bus
-        .call_method(
-            Some(NM),
-            "/org/freedesktop/NetworkManager",
-            Some("org.freedesktop.NetworkManager"),
-            "GetDevices",
-            &(),
-        )
-        .await?;
-    let devices: Vec<OwnedObjectPath> = reply.body().deserialize()?;
+fn network_manager(bus: &mut Bus) -> io::Result<Vec<(String, String)>> {
+    let reply = bus.call(
+        NM,
+        "/org/freedesktop/NetworkManager",
+        "org.freedesktop.NetworkManager",
+        "GetDevices",
+        &[],
+    )?;
     let iface = "org.freedesktop.NetworkManager.Device";
     let mut out = Vec::new();
-    for path in devices {
-        let path = path.as_str();
-        let managed: bool = property(bus, NM, path, iface, "Managed").await?;
-        if !managed {
+    for path in reply.first().map(Value::items).unwrap_or_default() {
+        let Some(path) = path.str() else { continue };
+        if bus.property(NM, path, iface, "Managed")?.bool() != Some(true) {
             continue;
         }
-        let name: String = property(bus, NM, path, iface, "Interface").await?;
-        let state: u32 = property(bus, NM, path, iface, "State").await?;
-        out.push((name, nm_state_label(state).to_owned()));
+        let name = bus.property(NM, path, iface, "Interface")?;
+        let state = bus.property(NM, path, iface, "State")?;
+        if let Some(name) = name.str() {
+            out.push((
+                name.to_owned(),
+                nm_state_label(state.u32().unwrap_or(0)).to_owned(),
+            ));
+        }
     }
     Ok(out)
 }

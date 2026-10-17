@@ -207,13 +207,21 @@ impl Check for DuplicateDefaultRoute {
                 .join(", ");
             let tie =
                 sorted[0].metric == sorted[1].metric && sorted[0].ifindex != sorted[1].ifindex;
-            let verdict = if tie {
-                "Equal metrics: which adapter carries traffic is not predictable.".to_owned()
+            // Different metrics are a normal failover setup (docked laptop
+            // with Wi-Fi still up); only a tie is a real ambiguity.
+            let (severity, verdict) = if tie {
+                (
+                    Severity::Warning,
+                    "Equal metrics: which adapter carries traffic is not predictable.".to_owned(),
+                )
             } else {
-                format!("Traffic uses {}.", name(sorted[0].ifindex))
+                (
+                    Severity::Info,
+                    format!("Traffic uses {}.", name(sorted[0].ifindex)),
+                )
             };
             out.push(Problem {
-                severity: Severity::Warning,
+                severity,
                 adapter: None,
                 title: format!("Several {} default routes", sorted[0].family.label()),
                 detail: format!("{list}. {verdict}"),
@@ -518,6 +526,7 @@ mod tests {
         );
         let problems = run(&net, None);
         assert_eq!(titles(&problems), ["Several IPv4 default routes"]);
+        assert_eq!(problems[0].severity, Severity::Info);
         assert_eq!(
             problems[0].detail,
             "enp7s0 (metric 100), wlan0 (metric 600). Traffic uses enp7s0."
@@ -531,6 +540,7 @@ mod tests {
             vec![route(2, 1024), route(3, 1024)],
         );
         let problems = run(&net, None);
+        assert_eq!(problems[0].severity, Severity::Warning);
         assert!(problems[0].detail.contains("not predictable"));
     }
 

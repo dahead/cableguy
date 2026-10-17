@@ -20,6 +20,14 @@ impl NetState {
         self.adapters.iter().find(|a| a.index == index)
     }
 
+    /// The default route the kernel uses for the internet: IPv4 first, then
+    /// lowest metric.
+    pub fn route_in_use(&self) -> Option<&DefaultRoute> {
+        self.default_routes
+            .iter()
+            .min_by_key(|r| (r.family != Family::V4, r.metric))
+    }
+
     pub fn default_routes_of(&self, index: u32) -> impl Iterator<Item = &DefaultRoute> {
         self.default_routes
             .iter()
@@ -63,10 +71,6 @@ impl Adapter {
     pub fn has_usable_address(&self) -> bool {
         self.usable_addresses().next().is_some()
     }
-
-    pub fn wifi_associated(&self) -> bool {
-        self.wifi.as_ref().is_some_and(|w| w.ssid.is_some())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,14 +85,15 @@ pub enum AdapterKind {
 }
 
 impl AdapterKind {
-    pub fn label(&self) -> &str {
+    /// Short tag for the compact output.
+    pub fn tag(&self) -> String {
         match self {
-            Self::Ethernet => "Ethernet",
-            Self::UsbEthernet => "USB Ethernet",
-            Self::Wifi => "Wi-Fi",
-            Self::Loopback => "Loopback",
-            Self::Virtual(kind) if kind.is_empty() => "Virtual",
-            Self::Virtual(kind) => kind,
+            Self::Ethernet => "LAN".to_owned(),
+            Self::UsbEthernet => "USB-LAN".to_owned(),
+            Self::Wifi => "WLAN".to_owned(),
+            Self::Loopback => "LO".to_owned(),
+            Self::Virtual(kind) if kind.is_empty() => "VIRTUAL".to_owned(),
+            Self::Virtual(kind) => kind.to_uppercase(),
         }
     }
 }

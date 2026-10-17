@@ -1,75 +1,95 @@
 # cableguy
 
-A small Linux desktop window that shows every network adapter on the machine, its state, and the problems worth knowing about — and lets you switch
-between them.
+A small, fast command-line tool that shows every network adapter on a Linux
+machine, its state, and what is wrong with it — then exits, like `ls` or `ip`.
 
 It is meant for the moment you change how a machine is connected: unplugging
-the LAN cable at the desk, moving a laptop from Wi-Fi to a USB-C Ethernet
-adapter and back, or wondering why a link is up but nothing loads.
+the LAN cable at the desk, moving a laptop from its USB-C dock to Wi-Fi, or
+wondering why a link is up but nothing loads.
 
-> **Status:** planned. There is no code yet; this README describes the intended
-> tool.
-
-## What it shows
-
-One row per adapter — built-in Ethernet, Wi-Fi, USB-C/USB Ethernet adapters —
-with:
-
-- link state: cable plugged in or not, Wi-Fi associated or not, and to which
-  network
-- addresses (IPv4/IPv6) and whether they came from DHCP
-- which adapter currently carries the default route
-- signal strength for Wi-Fi
-
-## Problems it points out
-
-- cable plugged in but no carrier, or carrier but no address
-- an address but no default route
-- two adapters both claiming the default route
-- DNS not answering
-- a USB adapter that appeared but is not managed
-
-## Switching
-
-From the window you can bring an adapter up or down and pick a Wi-Fi network.
-How "switch from LAN to Wi-Fi" behaves exactly is still an open design point.
-
-## Requirements
-
-cableguy reads network state straight from the Linux kernel, so the overview
-works on any Linux system, whatever manages the network:
-
-- adapters, cable state, addresses and routes via **rtnetlink**
-- Wi-Fi network and signal via **nl80211**
-- DNS checked with a real test query
-
-Changing things — bringing an adapter up or down, joining a Wi-Fi network —
-goes through the network manager that owns the adapter, so cableguy never
-fights it. The first supported backend is **iwd + systemd-networkd** (over
-D-Bus); NetworkManager may follow. On a system without a supported backend
-cableguy still shows everything, it just cannot switch. For each adapter it
-shows which manager, if any, is in charge of it.
-
-Actions that change links are subject to polkit, like `networkctl` and
-`iwctl`. The window runs on any Wayland or X11 desktop; it was built for
-Hyprland.
+> **Status:** read-only. Switching between adapters (connect, reconnect,
+> repair) is planned as subcommands.
 
 ## Usage
 
-Open it from a Waybar module click, for example in the `network` module:
+```
+$ cableguy
+LAN:   down    (enp7s0, no cable)
+WLAN:  online  (wlan0, dhwlan, -49 dBm)
+DNS:   ok      (4 of 4 servers)
+```
+
+One line per adapter: type (`LAN`, `USB-LAN`, `WLAN`), state, and in
+parentheses the interface plus what matters about it. States:
+
+| State     | Meaning                                              |
+|-----------|------------------------------------------------------|
+| `online`  | carries the default route in use                     |
+| `standby` | usable, but not carrying traffic right now           |
+| `down`    | no cable, switched off, or Wi-Fi not connected       |
+| `broken`  | a link is there but does not work (no address, no gateway, unmanaged, configuration failed) |
+
+The `DNS` line sends a real query to every nameserver in `/etc/resolv.conf`:
+`ok`, `degraded` (some answer) or `fail`.
+
+The format is stable and easy to pick apart:
+
+```sh
+cableguy | awk '$1=="WLAN:" {print $2}'
+```
+
+Options:
+
+```
+-a, --all         also list virtual interfaces (bridges, veth, tunnels, lo)
+-d, --details     full view: link, addresses, routes, managers, problems
+--dns-name NAME   name the DNS check asks for (default: example.com)
+```
+
+`--details` shows, per adapter, carrier, MAC, Wi-Fi network/signal/frequency,
+every address (static or dynamic, with remaining lifetime), default routes
+with metric and which one is in use, which network manager is in charge, and
+the problems found:
+
+- cable plugged in but no carrier, or a link but no address
+- an address but no default route
+- several default routes with equal metric
+- DNS not answering
+- an adapter no network manager has claimed (e.g. a fresh USB-C adapter)
+- a manager that failed to configure an adapter
+
+Exit status, as with grep: `0` no problems, `1` problems found, `2` cableguy
+itself failed. Colors are used only on a terminal and never with `NO_COLOR`
+set.
+
+From Waybar, run it in a terminal that stays open, for example:
 
 ```json
-"on-click": "cableguy"
+"on-click": "foot -H cableguy --details"
 ```
+
+## How it works
+
+cableguy reads the network state straight from the Linux kernel, so it works
+on any Linux system, whatever manages the network:
+
+- adapters, cable state, addresses and routes via **rtnetlink**
+- Wi-Fi network and signal via **nl80211**
+- which manager owns an adapter (systemd-networkd, iwd, NetworkManager) via
+  the **system D-Bus**, read-only
+
+Reading needs no privileges. Future switching will go through the network
+manager that owns the adapter, subject to polkit like `networkctl` and
+`iwctl`.
+
+It has no dependencies: netlink, D-Bus and DNS are implemented in the
+repository itself, and the binary links only against libc.
 
 ## Building
 
 ```sh
 cargo build --release
 ```
-
-Written in Rust: egui/eframe for the window, netlink for reading state, zbus
-for the manager backends.
 
 ## License
 
