@@ -1,7 +1,6 @@
 # cableguy
 
-A small desktop window for Hyprland that shows every network adapter on the
-machine, its state, and the problems worth knowing about — and lets you switch
+A small Linux desktop window that shows every network adapter on the machine, its state, and the problems worth knowing about — and lets you switch
 between them.
 
 It is meant for the moment you change how a machine is connected: unplugging
@@ -37,16 +36,23 @@ How "switch from LAN to Wi-Fi" behaves exactly is still an open design point.
 
 ## Requirements
 
-cableguy talks to the network stack these machines already run. It does not
-replace or manage that stack.
+cableguy reads network state straight from the Linux kernel, so the overview
+works on any Linux system, whatever manages the network:
 
-- Linux with **iwd** (Wi-Fi) and **systemd-networkd** (all links), both reached
-  over D-Bus; DNS state comes from **systemd-resolved**
-- a Wayland compositor; built and tested for Hyprland
-- actions that change links are subject to polkit, like `networkctl` and
-  `iwctl`
+- adapters, cable state, addresses and routes via **rtnetlink**
+- Wi-Fi network and signal via **nl80211**
+- DNS checked with a real test query
 
-Machines using NetworkManager are not supported.
+Changing things — bringing an adapter up or down, joining a Wi-Fi network —
+goes through the network manager that owns the adapter, so cableguy never
+fights it. The first supported backend is **iwd + systemd-networkd** (over
+D-Bus); NetworkManager may follow. On a system without a supported backend
+cableguy still shows everything, it just cannot switch. For each adapter it
+shows which manager, if any, is in charge of it.
+
+Actions that change links are subject to polkit, like `networkctl` and
+`iwctl`. The window runs on any Wayland or X11 desktop; it was built for
+Hyprland.
 
 ## Usage
 
@@ -62,7 +68,8 @@ Open it from a Waybar module click, for example in the `network` module:
 cargo build --release
 ```
 
-Written in Rust with egui/eframe for the window and zbus for D-Bus.
+Written in Rust: egui/eframe for the window, netlink for reading state, zbus
+for the manager backends.
 
 ## License
 
