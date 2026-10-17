@@ -47,16 +47,29 @@ unless it is listed under "Open questions".
   `iwctl` do. Never ask for or store a sudo password, never shell out to
   `sudo`.
 
+- **Switching (decided 2026-10-17):** all three — taking a link down/up,
+  connecting/disconnecting Wi-Fi, and steering the default route — driven by
+  the real scenario: a work laptop is unplugged from its USB-C dock, LAN
+  disappears, Wi-Fi is still enabled in iwd but not usable (no address, no
+  default route), so there is no internet. The window must show where the
+  chain breaks and offer one-click per-adapter actions: Connect/Disconnect,
+  Reconnect, Repair (restart the adapter) and Auto Repair. The exact mechanics
+  (especially how route preference is changed without fighting networkd) are
+  decided with the user when actions are implemented.
+- **DNS check (decided 2026-10-17):** a real query for a fixed, configurable
+  name (default `example.com`) sent to each nameserver in `/etc/resolv.conf`
+  (with resolved that is `127.0.0.53`). Runs when the window opens, after
+  netlink events that change addresses or routes (debounced), and on a
+  "Check again" button. 2 s timeout, no continuous polling. Per-adapter DNS
+  servers are a possible later extra.
+- **Refresh (decided 2026-10-17):** rtnetlink multicast events for links,
+  addresses and routes; Wi-Fi signal is polled every 2 s while the window is
+  open, only for associated Wi-Fi adapters; a full re-read every 30 s as a
+  safety net against lost events.
+
 ## Open questions
 
-Ask the user before implementing any of these:
-
-- What "switch from LAN to Wi-Fi" means: take the other link down, change route
-  metrics, or only connect/disconnect Wi-Fi.
-- DNS test query: which name, which server(s) (system resolver vs. each
-  adapter's own DNS), how often.
-- Refresh: netlink multicast events for links/addresses/routes are the obvious
-  choice; Wi-Fi signal has no event and needs polling — at what interval.
+None at the moment. Action mechanics are still to be decided (see Switching).
 
 ## Machine facts
 
