@@ -4,7 +4,7 @@
 use std::fmt::Write;
 use std::time::Duration;
 
-use crate::model::{Adapter, AdapterKind, AddrScope, DnsOutcome, DnsReport, NetState};
+use crate::model::{Adapter, AdapterKind, AddrScope, DnsOutcome, DnsReport, Family, NetState};
 use crate::problems::{Problem, Severity};
 use crate::status::{self, DnsState, State};
 
@@ -96,6 +96,23 @@ pub fn compact(net: &NetState, adapters: &[&Adapter], dns: &DnsReport, style: St
             )
         })
         .collect();
+    for amb in status::route_ambiguities(net) {
+        let mut parts: Vec<String> = Vec::new();
+        if amb.family == Family::V6 {
+            parts.push("IPv6".to_owned());
+        }
+        parts.extend(amb.ifindexes.iter().map(|&i| {
+            net.adapter(i)
+                .map_or_else(|| format!("if{i}"), |a| a.name.clone())
+        }));
+        parts.push(format!("same metric {}", amb.metric));
+        rows.push((
+            "ROUTE:".to_owned(),
+            "ambiguous",
+            Tone::Warn,
+            parts.join(", "),
+        ));
+    }
     let (dns_state, dns_text) = dns_info(net, dns);
     rows.push((
         "DNS:".to_owned(),
@@ -414,6 +431,26 @@ mod tests {
             "LAN:   down    (enp7s0, no cable)\n\
              WLAN:  online  (wlan0, dhwlan, -49 dBm)\n\
              DNS:   ok      (2 of 2 servers)\n"
+        );
+    }
+
+    #[test]
+    fn compact_adds_route_line_only_on_ambiguity() {
+        let (mut net, dns) = desktop();
+        net.adapters[0].carrier = true;
+        net.adapters[0].addresses = vec![addr("192.168.178.20")];
+        let mut lan_route = net.default_routes[0].clone();
+        lan_route.ifindex = Some(2);
+        net.default_routes.push(lan_route);
+        let adapters: Vec<&Adapter> = net.adapters.iter().collect();
+        assert_eq!(
+            compact(&net, &adapters, &dns, PLAIN),
+            // On a tie, the route listed first counts as in use (wlan0 here); the
+            // IPv4 FIB lookup takes the first match, not measured on IPv6.
+            "LAN:    standby    (enp7s0, 192.168.178.20)\n\
+             WLAN:   online     (wlan0, dhwlan, -49 dBm)\n\
+             ROUTE:  ambiguous  (enp7s0, wlan0, same metric 0)\n\
+             DNS:    ok         (2 of 2 servers)\n"
         );
     }
 

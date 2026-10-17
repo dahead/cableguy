@@ -29,6 +29,10 @@ parentheses the interface plus what matters about it. States:
 | `down`    | no cable, switched off, or Wi-Fi not connected       |
 | `broken`  | a link is there but does not work (no address, no gateway, unmanaged, configuration failed) |
 
+A `ROUTE: ambiguous` line appears only when several adapters hold a default
+route with the same lowest metric, so which one carries traffic depends on
+the order the routes were added.
+
 The `DNS` line sends a real query to every nameserver in `/etc/resolv.conf`:
 `ok`, `degraded` (some answer) or `fail`.
 

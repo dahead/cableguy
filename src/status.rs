@@ -2,7 +2,7 @@
 //! `standby`, `down` or `broken` with a short reason, and `ok`, `degraded` or
 //! `fail` for DNS.
 
-use crate::model::{Adapter, AdapterKind, DnsReport, Manager, NetState};
+use crate::model::{Adapter, AdapterKind, DnsReport, Family, Manager, NetState};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum State {
@@ -111,6 +111,39 @@ pub fn dns(report: &DnsReport) -> (DnsState, usize, usize) {
         _ => DnsState::Degraded,
     };
     (state, ok, total)
+}
+
+/// A family whose lowest-metric default route exists on several adapters:
+/// which one carries traffic is then up to the kernel's tie-breaking.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Ambiguity {
+    pub family: Family,
+    pub ifindexes: Vec<u32>,
+    pub metric: u32,
+}
+
+pub fn route_ambiguities(net: &NetState) -> Vec<Ambiguity> {
+    let mut out = Vec::new();
+    for family in [Family::V4, Family::V6] {
+        let routes = net.default_routes.iter().filter(|r| r.family == family);
+        let Some(metric) = routes.clone().map(|r| r.metric).min() else {
+            continue;
+        };
+        let mut ifindexes: Vec<u32> = routes
+            .filter(|r| r.metric == metric)
+            .filter_map(|r| r.ifindex)
+            .collect();
+        ifindexes.sort_unstable();
+        ifindexes.dedup();
+        if ifindexes.len() > 1 {
+            out.push(Ambiguity {
+                family,
+                ifindexes,
+                metric,
+            });
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -239,6 +272,28 @@ mod tests {
             vec![route(2, 100)],
         );
         assert_eq!(of(&n, 1), status(State::Standby, Some("local only")));
+    }
+
+    #[test]
+    fn equal_lowest_metric_is_ambiguous() {
+        let adapters = vec![
+            adapter_named(2, AdapterKind::Ethernet),
+            adapter_named(3, AdapterKind::Wifi),
+        ];
+        let tie = net(adapters.clone(), vec![route(3, 1024), route(2, 1024)]);
+        assert_eq!(
+            route_ambiguities(&tie),
+            [Ambiguity {
+                family: Family::V4,
+                ifindexes: vec![2, 3],
+                metric: 1024
+            }]
+        );
+        let failover = net(adapters.clone(), vec![route(2, 100), route(3, 600)]);
+        assert!(route_ambiguities(&failover).is_empty());
+        // A tie behind a clear winner does not matter.
+        let behind = net(adapters, vec![route(2, 100), route(2, 600), route(3, 600)]);
+        assert!(route_ambiguities(&behind).is_empty());
     }
 
     #[test]
