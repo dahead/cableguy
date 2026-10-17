@@ -125,8 +125,16 @@ repository itself, and the binary links only against libc.
 ## Building
 
 ```sh
-cargo build --release
+make build      # cargo build --release
+make test       # clippy and the test suite
+make deploy     # build, then install to /usr/local/bin (asks for sudo)
+make uninstall  # remove it again (sudo make uninstall for /usr/local)
 ```
+
+`make install` copies an existing build without running cargo, for
+`sudo make install` or packaging. `PREFIX` (default `/usr/local`), `BINDIR`
+and `DESTDIR` work as usual, e.g. `make deploy PREFIX=~/.local` needs no
+sudo.
 
 ## License
 

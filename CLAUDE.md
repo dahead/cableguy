@@ -141,7 +141,7 @@ None at the moment.
 ## Commands
 
 ```sh
-cargo build --release
-cargo clippy --all-targets
-cargo test
+make build    # cargo build --release
+make test     # cargo clippy --all-targets && cargo test
+make deploy   # build, then install to /usr/local/bin (sudo only for the copy)
 ```
