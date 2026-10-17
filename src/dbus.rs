@@ -1,7 +1,7 @@
 //! A minimal D-Bus client: system bus over its Unix socket, SASL EXTERNAL
-//! authentication, method calls with string arguments, and a decoder for any
-//! reply signature. Enough for reading manager state and, later, for the
-//! polkit-checked calls that change it.
+//! authentication, method calls with string arguments (plus setting a boolean
+//! property), and a decoder for any reply signature. Enough for reading
+//! manager state and for the iwd calls that change it.
 
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
@@ -10,7 +10,7 @@ use std::time::Duration;
 use crate::sys;
 
 const DEFAULT_SYSTEM_BUS: &str = "/run/dbus/system_bus_socket";
-const TIMEOUT: Duration = Duration::from_secs(2);
+pub const TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_MESSAGE: usize = 64 << 20;
 
 const METHOD_CALL: u8 = 1;
@@ -143,9 +143,27 @@ impl Bus {
         member: &str,
         args: &[&str],
     ) -> io::Result<Vec<Value>> {
+        let mut body = Writer::default();
+        for a in args {
+            body.string(a);
+        }
+        let signature = "s".repeat(args.len());
+        self.call_raw(destination, path, interface, member, &signature, &body.buf)
+    }
+
+    /// Calls a method whose body is already marshalled.
+    fn call_raw(
+        &mut self,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        member: &str,
+        signature: &str,
+        body: &[u8],
+    ) -> io::Result<Vec<Value>> {
         self.serial += 1;
         let serial = self.serial;
-        let msg = method_call(serial, destination, path, interface, member, args);
+        let msg = method_call(serial, destination, path, interface, member, signature, body);
         self.stream.write_all(&msg)?;
         loop {
             let reply = read_message(&mut self.stream)?;
@@ -187,6 +205,36 @@ impl Bus {
                 "property {interface}.{name}: malformed reply"
             ))),
         }
+    }
+
+    pub fn set_bool_property(
+        &mut self,
+        destination: &str,
+        path: &str,
+        interface: &str,
+        name: &str,
+        value: bool,
+    ) -> io::Result<()> {
+        let mut body = Writer::default();
+        body.string(interface);
+        body.string(name);
+        body.signature("b");
+        body.u32(value.into());
+        self.call_raw(
+            destination,
+            path,
+            "org.freedesktop.DBus.Properties",
+            "Set",
+            "ssv",
+            &body.buf,
+        )
+        .map(drop)
+    }
+
+    /// How long a reply may take. Some calls, like iwd's `Network.Connect`,
+    /// only return once the operation is over.
+    pub fn set_timeout(&mut self, timeout: Duration) -> io::Result<()> {
+        self.stream.set_read_timeout(Some(timeout))
     }
 
     pub fn name_has_owner(&mut self, name: &str) -> io::Result<bool> {
@@ -315,12 +363,9 @@ fn method_call(
     path: &str,
     interface: &str,
     member: &str,
-    args: &[&str],
+    signature: &str,
+    body: &[u8],
 ) -> Vec<u8> {
-    let mut body = Writer::default();
-    for a in args {
-        body.string(a);
-    }
     message(
         METHOD_CALL,
         serial,
@@ -330,8 +375,8 @@ fn method_call(
             (FIELD_INTERFACE, 's', interface),
             (FIELD_MEMBER, 's', member),
         ],
-        &"s".repeat(args.len()),
-        &body.buf,
+        signature,
+        body,
     )
 }
 
@@ -561,17 +606,35 @@ mod tests {
 
     #[test]
     fn method_call_parses_back() {
+        let mut body = Writer::default();
+        body.string("a");
+        body.string("bc");
         let msg = method_call(
             7,
             "org.example",
             "/org/example",
             "org.example.I",
             "Get",
-            &["a", "bc"],
+            "ss",
+            &body.buf,
         );
         let m = parse(&msg);
         assert_eq!(m.kind, METHOD_CALL);
         assert_eq!(m.body, [Value::Str("a".into()), Value::Str("bc".into())]);
+    }
+
+    /// `Properties.Set` body as `set_bool_property` builds it.
+    #[test]
+    fn set_property_body_parses_back() {
+        let mut body = Writer::default();
+        body.string("net.connman.iwd.Device");
+        body.string("Powered");
+        body.signature("b");
+        body.u32(0);
+        let msg = method_call(1, "a.b", "/a", "a.b", "Set", "ssv", &body.buf);
+        let m = parse(&msg);
+        assert_eq!(m.body[1].str(), Some("Powered"));
+        assert_eq!(m.body[2].bool(), Some(false));
     }
 
     #[test]
@@ -696,7 +759,9 @@ mod tests {
 
     #[test]
     fn truncated_message_is_an_error() {
-        let msg = method_call(1, "a.b", "/a", "a.b", "C", &["x"]);
+        let mut body = Writer::default();
+        body.string("x");
+        let msg = method_call(1, "a.b", "/a", "a.b", "C", "s", &body.buf);
         assert!(read_message(&mut &msg[..msg.len() - 3]).is_err());
     }
 

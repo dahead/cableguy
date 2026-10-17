@@ -62,15 +62,21 @@ questions".
 - **Changing state goes through the manager that owns the adapter**, never
   around it via netlink: setting links or addresses directly fights the
   manager, needs `CAP_NET_ADMIN`, and Wi-Fi association is impossible without
-  a supplicant anyway. Actions use the same D-Bus client:
-  - first backend: iwd (`net.connman.iwd`) + systemd-networkd
-    (`org.freedesktop.network1`) — what both target machines (desktop PC and
-    laptop) run
+  a supplicant anyway:
+  - first backend: iwd (`net.connman.iwd`, over the same D-Bus client) +
+    systemd-networkd — what both target machines (desktop PC and laptop) run
+  - networkd is driven over **Varlink** (decided 2026-10-17): link up/down
+    exists only there (`io.systemd.Network.Link.Up`/`Down` on
+    `/run/systemd/netif/io.systemd.Network`), and `Reconfigure` uses the same
+    path. Own minimal client in `varlink.rs`, no crate.
   - NetworkManager: possible later backend, not now
   - no supported manager: the overview still works, actions are refused
 - **Privileges:** state-changing calls go through polkit like `networkctl` /
   `iwctl` do. Never ask for or store a sudo password, never shell out to
-  `sudo`.
+  `sudo`. When stdin is a terminal, cableguy starts `pkttyagent --fallback`
+  for its own process before a networkd call, as `networkctl` does
+  (decided 2026-10-17); a running graphical agent takes precedence. iwd
+  needs no polkit: its D-Bus policy admits the `wheel` group.
 - **Switching (decided 2026-10-17):** all three — taking a link down/up,
   connecting/disconnecting Wi-Fi, and steering the default route — driven by
   the real scenario: a work laptop is unplugged from its USB-C dock, LAN

@@ -7,9 +7,6 @@ It is meant for the moment you change how a machine is connected: unplugging
 the LAN cable at the desk, moving a laptop from its USB-C dock to Wi-Fi, or
 wondering why a link is up but nothing loads.
 
-> **Status:** read-only. Switching between adapters (connect, reconnect,
-> repair) is planned as subcommands.
-
 ## Usage
 
 ```
@@ -66,6 +63,43 @@ Exit status, as with grep: `0` no problems, `1` problems found, `2` cableguy
 itself failed. Colors are used only on a terminal and never with `NO_COLOR`
 set.
 
+## Commands
+
+```
+cableguy up|down ADAPTER        switch an adapter on or off
+cableguy connect ADAPTER [SSID] connect Wi-Fi to SSID or the best known network
+cableguy disconnect ADAPTER     disconnect Wi-Fi
+cableguy reconnect ADAPTER      down, then up
+cableguy repair ADAPTER         restart an adapter and its configuration
+cableguy prefer ADAPTER         route traffic through ADAPTER
+cableguy fix                    find where the connection breaks and repair it
+```
+
+`ADAPTER` is an interface name (`wlan0`) or a label (`LAN`, `USB-LAN`,
+`WLAN`) as long as only one adapter carries it. After a command cableguy
+waits up to about ten seconds for the change to settle and prints the
+overview again; the exit status is the overview's, or `2` if the command
+itself failed.
+
+- `connect` uses networks iwd already knows, and open ones. For a new secured
+  network, connect once with `iwctl station <device> connect <ssid>`.
+- `repair` reapplies systemd-networkd's configuration (which restarts DHCP);
+  for Wi-Fi it first switches the device off and on in iwd.
+- `prefer` does not touch route metrics: it disconnects Wi-Fi or takes wired
+  adapters down until only the preferred adapter has a default route. A
+  disconnected Wi-Fi stays disconnected until the next `connect`.
+- `fix` asks nothing. It works on adapters that are down or broken, LAN
+  first, one step at a time from gentle to hard (switch on, connect, repair,
+  reconnect), and stops as soon as an adapter is online and DNS answers. A
+  tie between default routes is resolved by preferring the LAN. Each step is
+  reported on stderr.
+
+Commands go through the manager that owns the adapter: iwd for Wi-Fi,
+systemd-networkd for wired links. Adapters managed by neither (or by
+NetworkManager) are refused. systemd-networkd checks with polkit; run from a
+terminal, cableguy starts `pkttyagent` so polkit can ask for your password
+there, unless a graphical polkit agent is already running.
+
 From Waybar, run it in a terminal that stays open, for example:
 
 ```json
@@ -80,13 +114,12 @@ on any Linux system, whatever manages the network:
 - adapters, cable state, addresses and routes via **rtnetlink**
 - Wi-Fi network and signal via **nl80211**
 - which manager owns an adapter (systemd-networkd, iwd, NetworkManager) via
-  the **system D-Bus**, read-only
+  the **system D-Bus**
 
-Reading needs no privileges. Future switching will go through the network
-manager that owns the adapter, subject to polkit like `networkctl` and
-`iwctl`.
+Reading needs no privileges. Commands talk to iwd over D-Bus and to
+systemd-networkd over **Varlink**, the same way `iwctl` and `networkctl` do.
 
-It has no dependencies: netlink, D-Bus and DNS are implemented in the
+It has no dependencies: netlink, D-Bus, Varlink and DNS are implemented in the
 repository itself, and the binary links only against libc.
 
 ## Building
