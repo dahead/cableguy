@@ -35,9 +35,10 @@ questions".
 
   Labels: `LAN`, `USB-LAN`, `WLAN`, `DNS`, and `ROUTE: ambiguous (...)`
   only when several adapters share the lowest default-route metric — the one
-  system-wide problem no other line shows, so exit code and output agree. States: `online` (carries the
-  default route in use), `standby` (usable, not in use), `down` (no cable,
-  switched off, not associated), `broken` (link present but not working);
+  system-wide problem no other line shows, so exit code and output agree.
+  States: `online` (carries the default route in use), `standby` (usable,
+  not in use), `down` (no cable, switched off, not associated), `broken`
+  (link present but not working);
   DNS: `ok`, `degraded`, `fail`. `--details` prints the full per-adapter view
   (link, MAC, Wi-Fi, addresses, default routes, owning manager, problems).
   Colors only when stdout is a terminal and `NO_COLOR` is unset. `-a` also
