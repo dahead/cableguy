@@ -124,13 +124,6 @@ questions".
 
 None at the moment.
 
-## Machine facts
-
-The desktop PC this was started on: `enp7s0` (Ethernet, networkd), `wlan0`
-(Wi-Fi, iwd). The laptop runs the same iwd + networkd stack and switches
-between Wi-Fi and a USB-C Ethernet adapter, so adapters that appear and vanish
-are the normal case, not an edge case.
-
 ## Conventions
 
 - Everything in the repo is English: code, comments, CLI output, commit
