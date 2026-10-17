@@ -78,9 +78,43 @@ questions".
   default route), so there is no internet. cableguy must show where the chain
   breaks and offer per-adapter actions: Connect/Disconnect, Reconnect, Repair
   (restart the adapter) and Auto Repair — now as subcommands, since the tool
-  is a CLI. The exact mechanics (especially how route preference is changed
-  without fighting networkd) are decided with the user when actions are
-  implemented.
+  is a CLI.
+- **Action subcommands (decided 2026-10-17):**
+
+  ```
+  cableguy up|down <adapter>
+  cableguy connect <adapter> [ssid]
+  cableguy disconnect <adapter>
+  cableguy reconnect <adapter>
+  cableguy repair <adapter>
+  cableguy prefer <adapter>
+  cableguy fix
+  ```
+
+  - `<adapter>` is an interface name (`wlan0`) or a label (`LAN`, `USB-LAN`,
+    `WLAN`); a label matching several adapters is refused with an error.
+  - `up`/`down`: Ethernet via networkd `SetLinkUp`/`SetLinkDown`; Wi-Fi via
+    iwd `Device.Powered` (never via networkd, which would fight iwd).
+  - `connect`: known networks (stored iwd profiles) and open networks only;
+    an unknown secured network is refused with a pointer to
+    `iwctl station <dev> connect`. No iwd agent.
+  - `reconnect`: `down` followed by `up`, for every adapter type.
+  - `repair`: staged by type. Ethernet: networkd `Link.Reconfigure`. Wi-Fi:
+    iwd `Powered` false→true, then `Link.Reconfigure`.
+  - `prefer`: steers the default route indirectly by taking the other
+    adapters that carry a default route out (`down`/`disconnect`). No
+    metric changes: networkd has no runtime API for that, drop-ins need root,
+    and netlink would go around the manager.
+  - `fix`: no confirmation. Only adapters with problems, LAN before Wi-Fi,
+    escalating gently to hard, re-measuring after each step and stopping as
+    soon as an adapter is `online` and DNS is `ok`: switched off → `up`;
+    Wi-Fi not associated → `connect` (known networks); link present but
+    broken → `repair`; still broken → `down` + `up`. Ambiguous ROUTE →
+    `prefer` the LAN. At most ~10 s wait per step.
+  - After every action: wait until the state settles (at most ~10 s), then
+    print the normal compact overview. Exit code as for the overview: 0 no
+    problems, 1 problems remain, 2 the action itself failed (polkit refused,
+    no supported manager, ...).
 - **DNS check (decided 2026-10-17):** a real query for a fixed, configurable
   name (`--dns-name`, default `example.com`) sent to each nameserver in
   `/etc/resolv.conf` (with resolved that is `127.0.0.53`), once per run, in
@@ -88,7 +122,7 @@ questions".
 
 ## Open questions
 
-- Action mechanics and subcommand names (see Switching).
+None at the moment.
 
 ## Machine facts
 
